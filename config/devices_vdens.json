@@ -1,0 +1,11 @@
+{
+  "vdens": {
+    "tx": "0x680",
+    "dpList": "../data/Open3Edatapoints_vdens_680.py",
+    "prop": "HMUMASTER",
+    "variableLengthDids": [
+      [627, 40], [628, 40], [629, 40], [630, 40],
+      [631, 40], [632, 40], [633, 40], [634, 40]
+    ]
+  }
+}
