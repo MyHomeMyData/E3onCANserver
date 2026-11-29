@@ -302,7 +302,7 @@ def test_device_warns_if_stored_value_exceeds_max_len(caplog):
 def test_vdens_config_loads_without_warning(caplog):
     entry = json.loads(VDENS_CONFIG.read_text())["vdens"]
     var_len = parse_variable_length_dids("vdens", entry["variableLengthDids"])
-    assert var_len[627] == 40 and var_len[634] == 12
+    assert var_len[627] == 40 and var_len[634] == 40
     with caplog.at_level(logging.WARNING, logger="simulator.device"):
         dev = _make_vdens_device(var_len)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

@@ -138,12 +138,12 @@ DIDs listed under `variableLengthDids` have a **variable length**. Each entry is
   "prop": "HMUMASTER",
   "variableLengthDids": [
     [627, 40], [628, 40], [629, 40], [630, 40],
-    [631, 12], [632, 12], [633, 12], [634, 12]
+    [631, 40], [632, 40], [633, 40], [634, 40]
   ]
 }
 ```
 
-The `max_len` values above are the codec lengths from `Open3Edatapoints.py` (`O3EUtf8(40)` for 627–630, `O3EUtf8(12)` for 631–634).
+The `max_len` of 40 bytes for all heating circuit names matches the behaviour of a real Vitodens (note that `Open3Edatapoints.py` defines only 12 bytes for 631–634).
 
 A ready-made example is `config/devices_vdens.json` with values in `data/virtdata_vdens_680.txt` (627 = "HK1", 4 bytes; 628 = "Heizkreis 2", 12 bytes).
 
