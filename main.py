@@ -19,6 +19,7 @@ The devices JSON file must follow this schema::
         "variableLengthDids": [[did, max_len], ..],  // optional, dids with variable data length
         "delay": 20,          // optional, ms, overrides --delay
         "errors": 10.0,       // optional, %, overrides --errors
+        "profile": { ... },   // optional, values that change over the day
         "cyclic": { ... }     // optional
       }
     }
@@ -35,12 +36,19 @@ variableLengthDids : List of [DID, max_len] pairs. Writes to these DIDs may
 delay     : Inter-frame delay in ms for this device (0–200). Overrides --delay.
 errors    : Error injection rate in % for this device (0–20). Overrides --errors.
 
+Keys (daily profile, optional, see simulator/profile.py)
+--------------------------------------------------------
+profile.file   : CSV file with values over the day (relative to the devices.json file).
+profile.fields : { "<DID>": [ { "col": "<column>", "offset": 0, "len": 2,
+                 "signed": true, "scale": 1 }, ... ] }
+
 Keys (cyclic/broadcast side, optional)
 ----------------------------------------
 cyclic.tx       : CAN-ID on which unsolicited collect messages are broadcast.
 cyclic.messages : List of message descriptors:
     did      : Data identifier (decimal integer).
     schedule : Broadcast interval in seconds.
+    onChange : true: send only if the value has changed (optional, default false).
     encoder  : { "fct": "<name>", "_args": { ... } }
                Supported fct values: "raw", "localtime".
 
@@ -48,7 +56,7 @@ Extension notes
 ---------------
 * Additional protocol support: a future ``protocol`` key in the device entry
   can select a different ProtocolHandler class.
-* Dynamic data generation: register resolvers on device.datastore after
+* Dynamic data generation beyond daily profiles: register resolvers on device.datastore after
   load_devices() returns.
 """
 
@@ -68,10 +76,11 @@ from simulator.device import SimulatedDevice
 from simulator.energy_meter import EnergyMeterTask
 from simulator.faults import DELAY_MAX_MS, ERROR_PCT_MAX, FaultConfig
 from simulator.protocol.encoders import Encoder
+from simulator.profile import Profile
 from simulator.protocol.uds import UDSHandler
 from simulator.doip import DoIPServer, DEFAULT_HOST, DEFAULT_PORT
 
-pgm_ver_str = 'V0.7.0 (2026-11-26)'
+pgm_ver_str = 'V0.8.0 (2026-12-13)'
 
 
 def parse_args() -> argparse.Namespace:
@@ -207,10 +216,15 @@ def _build_cyclic_task(
         fct: str = enc_cfg["fct"]
         args: dict = enc_cfg.get("_args", {})
         encoder: Encoder = Encoder.from_config(fct, args)
-        messages.append(CyclicMessage(did=did, schedule=schedule, encoder=encoder))
+        on_change = entry.get("onChange", False)
+        if not isinstance(on_change, bool):
+            raise ValueError(f"DID {did}: 'onChange' must be true or false")
+        messages.append(CyclicMessage(
+            did=did, schedule=schedule, encoder=encoder, on_change=on_change,
+        ))
         logging.debug(
-            "[%s] cyclic DID %d every %.1fs via encoder '%s'",
-            device_name, did, schedule, fct,
+            "[%s] cyclic DID %d every %.1fs via encoder '%s'%s",
+            device_name, did, schedule, fct, " (on change)" if on_change else "",
         )
 
     return CyclicTask(
@@ -303,6 +317,12 @@ def load_devices(
             service77_dids=service77_dids,
             variable_length_dids=variable_length_dids,
         )
+
+        # Daily profile: values of selected DIDs follow the time of day.
+        if "profile" in entry:
+            Profile.from_config(
+                name, entry["profile"], base_dir, device.datastore
+            ).attach(device.datastore)
 
         # Attach cyclic task if configured.
         if "cyclic" in entry:

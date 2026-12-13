@@ -12,7 +12,7 @@ Alternatively, the DoIP (Diagnostics over IP, ISO 13400) protocol can be used ov
 
 ## Status
 
-**v0.7.0 – DIDs with variable data length**
+**v0.8.0 – Daily profiles for datapoint values**
 
 | Feature | Status |
 |---|---|
@@ -21,7 +21,7 @@ Alternatively, the DoIP (Diagnostics over IP, ISO 13400) protocol can be used ov
 | ISO-TP Single Frame | ✅ |
 | ISO-TP Multi-Frame (FF/CF/FC) | ✅ |
 | Multiple parallel devices | ✅ |
-| Dynamic value generation | 🔜 planned |
+| Dynamic value generation (daily profiles) | ✅ |
 | Cyclic unsolicited TX (Collect protocol) | ✅ |
 | Energy meter simulation (E380 CA, E3100CB) | ✅ |
 | Inter-frame delay | ✅ |
@@ -113,7 +113,8 @@ Pass the path via `--devices`.  Full example (`config/devices.json`):
 | `errors` | Fault injection rate in % for UDS responses (0.0–20.0, optional). Overrides `--errors`. |
 | `service77` | List of DID integers protected against normal WriteDataByIdentifier (optional). These DIDs can only be written via Service 77. |
 | `variableLengthDids` | List of `[DID, max_len]` pairs for DIDs whose data length may change on WriteDataByIdentifier (optional, see [Variable data length](#variable-data-length)). |
-| `cyclic` | Specification of unsolicited, cyclically sent messages (optional) |
+| `profile` | Values that change over the day, read from a CSV file (optional, see [Daily profiles](#daily-profiles)). |
+| `cyclic` | Specification of unsolicited, cyclically sent messages (optional, see [Collect](#collect-cyclic-unsolicited-tx)) |
 | `energy_meter` | Optional section. Each entry sends a fixed raw CAN frame at a fixed interval (see below). |
 
 The simulator responds on `tx + 0x10` (e.g. requests on `0x680` → responses on `0x690`).
@@ -155,6 +156,57 @@ Notes:
 * Service 77 writes are not length-checked.
 * Changed values are kept in memory only and are lost when the simulator restarts.
 * It is not verified that real devices answer an invalid write length with NRC `0x13`; the simulator assumes it.
+
+### Daily profiles
+
+By default a datapoint keeps the value from the values file. With a `profile` block, selected DIDs follow a CSV file with values over one day. UDS reads and collect messages return the same value.
+
+```csv
+time,grid.power,pv.power
+00:00:00,350,0
+12:00:00,-2100,3939
+18:30:00,1562,0
+```
+
+* The first column is the **local time of day** (`HH:MM:SS` or `HH:MM`, ascending, any step width). Its name does not matter.
+* The last row whose time has been reached applies; values are not interpolated. The profile repeats every day: before the first row, the last row of the file applies.
+* Columns that are not used in `fields` are ignored.
+* An **empty cell** means that the DID is not broadcast via collect during that time. UDS reads are still answered, with the last value present in the profile.
+
+The `fields` block defines where the values go within each datapoint:
+
+```json
+"vx3": {
+  "tx": "0x6a1",
+  "dpList": "../data/Open3Edatapoints_6a1.py",
+  "profile": {
+    "file": "../data/profile_example.csv",
+    "fields": {
+      "1603": [ { "col": "grid.power", "offset": 0, "len": 2, "signed": true, "scale": 1 } ],
+      "1690": [ { "col": "pv.power", "offset": 0,  "len": 2, "signed": true, "scale": 1 },
+                { "col": "pv.power", "offset": 12, "len": 2, "signed": true, "scale": 1 } ]
+    }
+  }
+}
+```
+
+| Key | Description |
+|---|---|
+| `file` | Profile file, path relative to the devices JSON file |
+| `col` | Column name. A column may be used by several fields. |
+| `offset` | Position of the first byte within the datapoint |
+| `len` | Number of bytes: 1, 2 or 4 (little-endian) |
+| `signed` | `true` for signed values (optional, default `false`) |
+| `scale` | Raw value = round(value / `scale`) (optional, default 1) |
+
+All other bytes of the datapoint keep the value from the values file. A value outside the range of its type is limited and logged as a warning once per field.
+
+Notes:
+* Errors in the profile stop the simulator at startup, e.g. a missing column or DID, a field beyond the end of the datapoint, or a cell that is not a number.
+* A write to a profile DID is checked and answered as usual, but reads keep returning the profile value.
+* In Docker, set the time zone with `TZ` (see [Environment variables](#environment-variables)), otherwise the profile follows UTC.
+
+A ready-made example is `config/devices_profile.json` with the artificial profile `data/profile_example.csv`.
 
 ### Datapoint list file (Python)
 
@@ -287,6 +339,16 @@ Configuration is via the `cyclic` block in devices.json. Two encoder types are a
 |---|---|
 | `raw` | Sends the value stored for the DID, or an optional fixed hex string |
 | `localtime` | Sends the current local time as 3 bytes `[HH, MM, SS]` |
+
+Each message is sent every `schedule` seconds. With `"onChange": true` it is sent at these times only if its value has changed since it was last sent, as real devices mostly do. The first message after the start is always sent, as is the first one after a gap caused by empty profile cells.
+
+```json
+{ "did": 1603,
+  "schedule": 1,
+  "onChange": true,
+  "encoder": { "fct": "raw", "_args": { "val": "" } }
+}
+```
 
 ### Energy meter simulation (E380 CA, E3100CB)
 
@@ -536,6 +598,7 @@ To stop each instance independently:
 | `DOIP_ADDR` | `0.0.0.0:13400` | DoIP mode: bind address `[HOST:]PORT` |
 | `DELAY` | `0` | Inter-frame delay in ms (0–200) |
 | `ERRORS` | `0` | Fault injection rate in % (0–20) |
+| `TZ` | `UTC` | Time zone, e.g. `Europe/Berlin`. Used for daily profiles and the `localtime` encoder |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
 Example – start DoIP mode using `myconfig/mydevices.json` with debug logging and 10% fault injection:
@@ -576,6 +639,7 @@ E3onCANserver/
 │   ├── device.py           # SimulatedDevice: UDS + Service 77 + cyclic workers
 │   ├── energy_meter.py     # Periodic raw-frame broadcaster for energy meter simulation
 │   ├── faults.py           # Delay and fault injection for UDS / Service 77 responses
+│   ├── profile.py          # Daily profiles (CSV) for datapoint values
 │   └── protocol/
 │       ├── base.py         # Abstract ProtocolHandler base class
 │       ├── collect.py      # Segmentation for the Viessmann E3 "collect" protocol
@@ -635,6 +699,8 @@ Edit `simulator/faults.py`:
 
 ### Dynamic datapoint values
 
+For values that follow the time of day use a [daily profile](#daily-profiles). Other dynamic values can be generated by registering a resolver:
+
 ```python
 from simulator.datastore import DatapointStore
 import struct, time
@@ -650,6 +716,11 @@ store.register_resolver(0x0200, lambda: struct.pack(">I", int(time.time())))
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### 0.8.0 (2026-12-13)
+* (MyHomeMyData) Added daily profiles: with the `profile` device option, values of selected DIDs follow a CSV file over the day, for UDS reads and collect messages. Added example config `config/devices_profile.json`.
+* (MyHomeMyData) Added option `onChange` for cyclic messages: send only if the value has changed
+* (MyHomeMyData) Docker: time zone can be set via `TZ` in `.env` (default: UTC, as before)
+
 ### 0.7.0 (2026-11-26)
 * (MyHomeMyData) Added `variableLengthDids` device option: list of `[DID, max_len]` pairs for DIDs whose data length may change on WriteDataByIdentifier (1 up to `max_len`), as observed for heating circuit names (DID 627–634) on a Vitodens. Added example config `config/devices_vdens.json`.
 * (MyHomeMyData) **Behaviour change:** WriteDataByIdentifier (0x2E) now checks the data length. Fixed-length DIDs (all DIDs not listed in `variableLengthDids`) accept only exactly the stored length; any other length returns NRC `0x13` (incorrectMessageLengthOrInvalidFormat). Previously writes of any length were accepted and stored. Service 77 writes are unchanged.

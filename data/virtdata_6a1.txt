@@ -21,3 +21,11 @@
 
 # HardwareVersion
 581 18005b0265000100
+
+# Power and energy values, see "profile" in config/devices_profile.json
+# 1603 PointOfCommonCouplingPower, 1690 ElectricalEnergySystemPhotovoltaicStatus,
+# 1834 ElectricalEnergyStorageStateOfEnergy, 1836 ElectricalEnergyStorageCurrentPower
+1603 00000000
+1690 0000000000000000000000000000000002
+1834 d3080000
+1836 00000000

@@ -1,0 +1,69 @@
+{
+  "vcal": {
+    "tx": "0x680",
+    "dpList": "../data/Open3Edatapoints_680.py",
+    "prop": "HPMUMASTER",
+    "profile": {
+      "file": "../data/profile_example.csv",
+      "fields": {
+        "2488": [ { "col": "heatpump.electrical", "offset": 0, "len": 4, "signed": true, "scale": 1 } ],
+        "2496": [ { "col": "heatpump.thermal", "offset": 0, "len": 4, "signed": true, "scale": 1 } ]
+      }
+    },
+    "cyclic": {
+      "tx": "0x693",
+      "messages": [
+        { "did": 2488,
+          "schedule": 4,
+          "onChange": true,
+          "encoder": { "fct": "raw", "_args": { "val": "" } }
+        },
+        { "did": 2496,
+          "schedule": 12,
+          "onChange": true,
+          "encoder": { "fct": "raw", "_args": { "val": "" } }
+        }
+      ]
+    }
+  },
+  "vx3": {
+    "tx": "0x6a1",
+    "dpList": "../data/Open3Edatapoints_6a1.py",
+    "prop": "EMCUMASTER",
+    "profile": {
+      "file": "../data/profile_example.csv",
+      "fields": {
+        "1603": [ { "col": "grid.power", "offset": 0, "len": 2, "signed": true, "scale": 1 } ],
+        "1690": [ { "col": "pv.power", "offset": 0, "len": 2, "signed": true, "scale": 1 },
+                  { "col": "pv.power", "offset": 12, "len": 2, "signed": true, "scale": 1 } ],
+        "1834": [ { "col": "battery.energy", "offset": 0, "len": 2, "signed": false, "scale": 1 } ],
+        "1836": [ { "col": "battery.power", "offset": 0, "len": 4, "signed": true, "scale": 1 } ]
+      }
+    },
+    "cyclic": {
+      "tx": "0x451",
+      "messages": [
+        { "did": 1603,
+          "schedule": 1,
+          "onChange": true,
+          "encoder": { "fct": "raw", "_args": { "val": "" } }
+        },
+        { "did": 1690,
+          "schedule": 1,
+          "onChange": true,
+          "encoder": { "fct": "raw", "_args": { "val": "" } }
+        },
+        { "did": 1834,
+          "schedule": 4,
+          "onChange": true,
+          "encoder": { "fct": "raw", "_args": { "val": "" } }
+        },
+        { "did": 1836,
+          "schedule": 4,
+          "onChange": true,
+          "encoder": { "fct": "raw", "_args": { "val": "" } }
+        }
+      ]
+    }
+  }
+}

@@ -7,9 +7,10 @@ The DatapointStore is intentionally kept as a thin abstraction over a plain
 dict so that it can be swapped out (or sub-classed) later without touching
 device.py or the protocol handlers.
 
+Dynamic values: a resolver (per-DID callable) can compute the bytes at query
+time.  Used by the daily profiles, see ``simulator/profile.py``.
+
 Planned extension points (not yet implemented):
-  - Dynamic value resolvers: a per-DID callable that computes the response
-    bytes at query time (e.g. current timestamp, counter, sine wave).
   - Write-back hooks: callbacks invoked after a successful WriteDataByIdentifier
     so external components (MQTT bridge, logging, etc.) can react.
   - Persistence: optional flush-to-disk after every write.
@@ -41,7 +42,10 @@ class DatapointStore:
     _resolvers : dict[int, Callable[[], bytes]]
         Optional dynamic resolvers keyed by DID.  A resolver takes no
         arguments and returns bytes.  It overrides the static value when
-        present.  (Reserved for future use – not called in v0.1.)
+        present.
+    _broadcast_gates : dict[int, Callable[[], bool]]
+        Optional callables keyed by DID.  While one returns False, the
+        cyclic scheduler does not broadcast the DID.  Reads are not affected.
     """
 
     def __init__(self) -> None:
@@ -50,6 +54,7 @@ class DatapointStore:
         # response bytes at query time.  Example:
         #   store.register_resolver(0x0100, lambda: current_time_bytes())
         self._resolvers: Dict[int, Callable[[], bytes]] = {}
+        self._broadcast_gates: Dict[int, Callable[[], bool]] = {}
 
     # ------------------------------------------------------------------
     # Loading
@@ -123,10 +128,9 @@ class DatapointStore:
         Return the current bytes for *did*, or ``None`` if unknown.
 
         Resolution order:
-        1. Dynamic resolver (future use).
+        1. Dynamic resolver.
         2. Static value from ``_data``.
         """
-        # Extension point: dynamic resolvers will be checked first.
         if did in self._resolvers:
             return self._resolvers[did]()
         return self._data.get(did)
@@ -162,7 +166,7 @@ class DatapointStore:
         return True
 
     # ------------------------------------------------------------------
-    # Extension helpers (reserved for future use)
+    # Dynamic values and helpers
     # ------------------------------------------------------------------
 
     def register_resolver(self, did: int, fn: Callable[[], bytes]) -> None:
@@ -173,11 +177,17 @@ class DatapointStore:
         return value overrides the static data.  Useful for datapoints whose
         value should reflect real-time state (clock, counters, sensor
         simulation).
-
-        This method is part of the planned extension API and is not called
-        by any other module in v0.1.
         """
         self._resolvers[did] = fn
+
+    def register_broadcast_gate(self, did: int, fn: Callable[[], bool]) -> None:
+        """Suspend broadcasts of *did* whenever *fn* returns False."""
+        self._broadcast_gates[did] = fn
+
+    def broadcast_enabled(self, did: int) -> bool:
+        """Return True if *did* may currently be broadcast."""
+        gate = self._broadcast_gates.get(did)
+        return gate is None or gate()
 
     def stored_length(self, did: int) -> Optional[int]:
         """
