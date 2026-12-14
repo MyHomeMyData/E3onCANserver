@@ -623,8 +623,7 @@ DEVICES=myconfig/mydevices.json LOG_LEVEL=DEBUG ERROR_PCT=10 ./docker/start-doip
 
 ```bash
 # Watch the logs
-docker logs -f e3oncanserver        # CAN mode
-docker logs -f e3oncanserver-doip   # DoIP mode
+docker logs -f e3oncanserver
 
 # Stop and remove container:
 ./docker/start-doip.sh down
@@ -733,7 +732,6 @@ store.register_resolver(0x0200, lambda: struct.pack(">I", int(time.time())))
 * (MyHomeMyData) **Behaviour change:** The DoIP server serves only one TCP connection at a time, like a real device. A new connection replaces the existing one. Previously any number of connections was served in parallel. Clients must use one connection for all devices.
 * (MyHomeMyData) **Behaviour change:** DoIP requests to an unknown target address are rejected with a Diagnostic Message Negative ACK (`0x8003`, code `0x03`), like a real device. Previously a positive ACK (`0x8002`) with code `0x03` was sent, which made clients wait for a timeout.
 * (MyHomeMyData) Fixed: in DoIP mode the simulator did not shut down while a client was connected (Python 3.12 or newer)
-* (MyHomeMyData) Docker: the container in DoIP mode is now named `e3oncanserver-doip`
 
 ### 0.8.0 (2026-12-13)
 * (MyHomeMyData) Added daily profiles: with the `profile` device option, values of selected DIDs follow a CSV file over the day, for UDS reads and collect messages. Added example config `config/devices_profile.json`.
