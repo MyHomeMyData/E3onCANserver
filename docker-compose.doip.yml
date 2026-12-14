@@ -11,6 +11,7 @@
 
 services:
   e3oncanserver:
+    container_name: e3oncanserver-doip
     ports:
       - "${DOIP_PORT:-13400}:13400"
 
