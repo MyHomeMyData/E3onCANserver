@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from simulator.bus import CANBus
 from simulator.datastore import DatapointStore
@@ -50,10 +50,14 @@ class CyclicMessage:
         Transmission interval in seconds.
     encoder :
         Encoder instance that produces the payload bytes.
+    on_change :
+        If True, the DID is only sent if its payload differs from the last
+        one sent.  ``schedule`` is then the minimum interval.
     """
     did: int
     schedule: float
     encoder: Encoder
+    on_change: bool = False
 
 
 class CyclicTask:
@@ -88,6 +92,9 @@ class CyclicTask:
         self._bus = bus
         self._store = store
         self._tasks: List[asyncio.Task] = []
+        # Last payload sent per message (key: id of the CyclicMessage), for
+        # messages with on_change.
+        self._last_sent: Dict[int, bytes] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -142,12 +149,21 @@ class CyclicTask:
 
     async def _send(self, msg: CyclicMessage) -> None:
         """Encode the payload and transmit all collect-protocol frames."""
+        if not self._store.broadcast_enabled(msg.did):
+            # Forget the last payload: after the gap the value is sent again
+            # even if it has not changed, as after a device restart.
+            self._last_sent.pop(id(msg), None)
+            return
+
         payload: Optional[bytes] = msg.encoder.encode(msg.did, self._store)
         if payload is None:
             logger.debug(
                 "[%s] cyclic DID 0x%04X: encoder returned None, skipping",
                 self._device_name, msg.did,
             )
+            return
+
+        if msg.on_change and self._last_sent.get(id(msg)) == payload:
             return
 
         try:
@@ -161,6 +177,8 @@ class CyclicTask:
 
         for frame in frames:
             await self._bus.send(self._tx_id, frame)
+        if msg.on_change:
+            self._last_sent[id(msg)] = payload
 
         logger.debug(
             "[%s] cyclic DID 0x%04X: sent %d frame(s), payload %s",

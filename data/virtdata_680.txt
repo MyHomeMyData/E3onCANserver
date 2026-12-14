@@ -31,3 +31,8 @@
 1103 14645a
 1104 14645a
 1105 14645a
+
+# Power values, see "profile" in config/devices_profile.json
+# 2488 CurrentElectricalPowerConsumptionSystem, 2496 CurrentThermalCapacitySystem
+2488 00000000
+2496 00000000

@@ -29,4 +29,5 @@ services:
       LOG_LEVEL:    ${LOG_LEVEL:-INFO}
       DELAY_MS:     ${DELAY_MS:-0}
       ERROR_PCT:    ${ERROR_PCT:-0}
+      TZ:           ${TZ:-UTC}
       DEVICES_FILE: /app/${DEVICES:-config/devices.json}
