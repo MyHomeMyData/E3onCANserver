@@ -623,7 +623,8 @@ DEVICES=myconfig/mydevices.json LOG_LEVEL=DEBUG ERROR_PCT=10 ./docker/start-doip
 
 ```bash
 # Watch the logs
-docker logs -f e3oncanserver
+docker logs -f e3oncanserver        # CAN mode
+docker logs -f e3oncanserver-doip   # DoIP mode
 
 # Stop and remove container:
 ./docker/start-doip.sh down
