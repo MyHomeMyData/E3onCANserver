@@ -28,6 +28,7 @@ Payload types used here:
   0x0006  Routing Activation Response  (server → client)
   0x8001  Diagnostic Message           (both directions)
   0x8002  Diagnostic Message Positive ACK (server → client)
+  0x8003  Diagnostic Message Negative ACK (server → client)
 
 Diagnostic Message layout (payload, after the 8-byte header):
 
@@ -49,8 +50,10 @@ After successful activation the client may send Diagnostic Messages.
 
 Limitations (by design – sufficient for open3e testing)
 --------------------------------------------------------
-* One TCP connection at a time per server instance.  A new connection silently
-  replaces an existing one.
+* One TCP connection at a time per server instance, like a real device.  All
+  devices are reachable through it.  A new connection replaces the existing one
+  as soon as it is accepted, i.e. before Routing Activation.  A response still
+  pending on the old connection is dropped.
 * No Vehicle Announcement broadcasts (UDP).
 * No TLS.
 * No Routing Activation authentication.
@@ -64,6 +67,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+from dataclasses import dataclass
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -82,6 +86,7 @@ PT_ROUTING_ACTIVATION_REQ  = 0x0005
 PT_ROUTING_ACTIVATION_RESP = 0x0006
 PT_DIAGNOSTIC_MSG          = 0x8001
 PT_DIAGNOSTIC_ACK          = 0x8002
+PT_DIAGNOSTIC_NACK         = 0x8003
 
 # Routing Activation response codes
 RA_ACTIVATED    = 0x10   # Successfully activated
@@ -128,17 +133,27 @@ def _routing_activation_response(client_addr: int) -> bytes:
     return _header(PT_ROUTING_ACTIVATION_RESP, len(payload)) + payload
 
 
-def _diagnostic_ack(source_addr: int, target_addr: int, ack_code: int = DIAG_ACK) -> bytes:
+def _diagnostic_ack(source_addr: int, target_addr: int) -> bytes:
     """
     Build a Diagnostic Message Positive ACK (0x8002).
 
     Payload:
       Byte 0-1 : Source address (echoed target from request)
       Byte 2-3 : Target address (echoed source from request)
-      Byte 4   : ACK/NACK code
+      Byte 4   : ACK code (0x00 = accepted)
     """
-    payload = struct.pack("!HHB", source_addr, target_addr, ack_code)
+    payload = struct.pack("!HHB", source_addr, target_addr, DIAG_ACK)
     return _header(PT_DIAGNOSTIC_ACK, len(payload)) + payload
+
+
+def _diagnostic_nack(source_addr: int, target_addr: int, nack_code: int) -> bytes:
+    """
+    Build a Diagnostic Message Negative ACK (0x8003).
+
+    Same layout as the positive ACK, with the NACK code in byte 4.
+    """
+    payload = struct.pack("!HHB", source_addr, target_addr, nack_code)
+    return _header(PT_DIAGNOSTIC_NACK, len(payload)) + payload
 
 
 def _diagnostic_message(source_addr: int, target_addr: int, uds_payload: bytes) -> bytes:
@@ -159,9 +174,27 @@ def _diagnostic_message(source_addr: int, target_addr: int, uds_payload: bytes) 
 # DoIPServer
 # ---------------------------------------------------------------------------
 
+@dataclass(eq=False)
+class _Connection:
+    """The TCP connection currently served."""
+
+    peer:   object
+    writer: asyncio.StreamWriter
+    task:   asyncio.Task
+    dropped: bool = False   # closed by the server (replaced or server stopped)
+
+    def drop(self) -> None:
+        """End the session at once, without sending anything still pending."""
+        self.dropped = True
+        self.writer.transport.abort()
+        self.task.cancel()
+
+
 class DoIPServer:
     """
     Minimal DoIP server that dispatches UDS requests to SimulatedDevice instances.
+
+    Only one TCP connection is served at a time; a new one replaces the old one.
 
     Parameters
     ----------
@@ -184,6 +217,8 @@ class DoIPServer:
         self._host    = host
         self._port    = port
         self._server: Optional[asyncio.AbstractServer] = None
+        self._active: Optional[_Connection] = None
+        self._stopping = False
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -191,6 +226,7 @@ class DoIPServer:
 
     async def start(self) -> None:
         """Start the TCP server."""
+        self._stopping = False
         self._server = await asyncio.start_server(
             self._handle_connection,
             self._host,
@@ -204,9 +240,13 @@ class DoIPServer:
         )
 
     async def stop(self) -> None:
-        """Stop the TCP server."""
+        """Stop the TCP server and close the active connection."""
         if self._server:
+            self._stopping = True
             self._server.close()
+            # Since Python 3.12 wait_closed() waits for open connections, too.
+            if self._active is not None:
+                self._active.drop()
             await self._server.wait_closed()
             self._server = None
             logger.info("DoIP server stopped")
@@ -221,14 +261,35 @@ class DoIPServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         peer = writer.get_extra_info("peername")
-        logger.info("DoIP: new connection from %s", peer)
+        if self._stopping:
+            writer.transport.abort()
+            return
+
+        conn = _Connection(peer, writer, asyncio.current_task())
+        previous, self._active = self._active, conn
+        if previous is None:
+            logger.info("DoIP: new connection from %s", peer)
+        else:
+            logger.info(
+                "DoIP: new connection from %s replaces connection from %s",
+                peer, previous.peer,
+            )
+            previous.drop()
+
         try:
             await self._session(reader, writer)
+        except asyncio.CancelledError:
+            if not conn.dropped:
+                raise
+            logger.debug("DoIP: session from %s ended by server", peer)
         except (asyncio.IncompleteReadError, ConnectionResetError):
             logger.info("DoIP: connection from %s closed", peer)
         except Exception as exc:
             logger.error("DoIP: error in session from %s: %s", peer, exc)
         finally:
+            # A newer connection may have taken over already.
+            if self._active is conn:
+                self._active = None
             writer.close()
             try:
                 await writer.wait_closed()
@@ -300,7 +361,7 @@ class DoIPServer:
                         "DoIP: unknown target address 0x%04X", target_addr
                     )
                     writer.write(
-                        _diagnostic_ack(target_addr, source_addr, DIAG_NACK_UNKNOWN_TARGET)
+                        _diagnostic_nack(target_addr, source_addr, DIAG_NACK_UNKNOWN_TARGET)
                     )
                     await writer.drain()
                     continue
