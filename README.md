@@ -8,11 +8,11 @@ The simulator listens on a virtual CAN interface (`vcan0`) and responds to
 [open3e](https://github.com/open3e/open3e) or [ioBroker.e3oncan](https://github.com/MyHomeMyData/ioBroker.e3oncan).  Multiple devices can be simulated
 in parallel, each on its own CAN arbitration ID.
 
-Alternatively, the DoIP (Diagnostics over IP, ISO 13400) protocol can be used over TCP/IP. Communication to only one device per connection. The CAN bus is then deactivated.
+Alternatively, the DoIP (Diagnostics over IP, ISO 13400) protocol can be used over TCP/IP. Only one connection is served at a time; all devices are reachable through it. The CAN bus is then deactivated.
 
 ## Status
 
-**v0.8.0 – Daily profiles for datapoint values**
+**v0.9.0 – DoIP server serves one connection at a time, like a real device**
 
 | Feature | Status |
 |---|---|
@@ -422,9 +422,21 @@ The simulator implements the minimal DoIP subset required by `doipclient`
 | `0x0006` | Routing Activation Response (server → client) |
 | `0x8001` | Diagnostic Message (UDS payload, both directions) |
 | `0x8002` | Diagnostic Message Positive ACK (server → client) |
+| `0x8003` | Diagnostic Message Negative ACK (server → client), code `0x03` for an unknown target address |
 
 The standard DoIP port is 13400.  The target address in the client's request
 is the device's `tx` value from `devices.json` (e.g. `0x0680`).
+
+Like a real device, the simulator serves only **one TCP connection at a time**.
+All devices can be addressed through this connection.  A new connection replaces
+the existing one:
+
+- The old connection is closed as soon as the new one is accepted, even before
+  Routing Activation.  A mere port check (e.g. `nc -z`) therefore also
+  disconnects the active client.
+- A response still pending on the old connection is dropped.  A write request
+  that was already processed remains in effect.
+- The replacement is logged at INFO level with both peer addresses.
 
 
 ## Robustness testing
@@ -716,6 +728,11 @@ store.register_resolver(0x0200, lambda: struct.pack(">I", int(time.time())))
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### 0.9.0 (2026-12-14)
+* (MyHomeMyData) **Behaviour change:** The DoIP server serves only one TCP connection at a time, like a real device. A new connection replaces the existing one. Previously any number of connections was served in parallel. Clients must use one connection for all devices.
+* (MyHomeMyData) **Behaviour change:** DoIP requests to an unknown target address are rejected with a Diagnostic Message Negative ACK (`0x8003`, code `0x03`), like a real device. Previously a positive ACK (`0x8002`) with code `0x03` was sent, which made clients wait for a timeout.
+* (MyHomeMyData) Fixed: in DoIP mode the simulator did not shut down while a client was connected (Python 3.12 or newer)
+
 ### 0.8.0 (2026-12-13)
 * (MyHomeMyData) Added daily profiles: with the `profile` device option, values of selected DIDs follow a CSV file over the day, for UDS reads and collect messages. Added example config `config/devices_profile.json`.
 * (MyHomeMyData) Added option `onChange` for cyclic messages: send only if the value has changed

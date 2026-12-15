@@ -80,7 +80,7 @@ from simulator.profile import Profile
 from simulator.protocol.uds import UDSHandler
 from simulator.doip import DoIPServer, DEFAULT_HOST, DEFAULT_PORT
 
-pgm_ver_str = 'V0.8.0 (2026-12-13)'
+pgm_ver_str = 'V0.9.0 (2026-12-14)'
 
 
 def parse_args() -> argparse.Namespace:

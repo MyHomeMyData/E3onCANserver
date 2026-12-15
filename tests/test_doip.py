@@ -15,6 +15,7 @@ Strategy
 from __future__ import annotations
 
 import asyncio
+import logging
 import struct
 import tempfile
 import pytest
@@ -31,6 +32,7 @@ from simulator.doip import (
     PT_ROUTING_ACTIVATION_RESP,
     PT_DIAGNOSTIC_MSG,
     PT_DIAGNOSTIC_ACK,
+    PT_DIAGNOSTIC_NACK,
     RA_ACTIVATED,
     DIAG_ACK,
     DIAG_NACK_UNKNOWN_TARGET,
@@ -38,6 +40,7 @@ from simulator.doip import (
     _header,
     _routing_activation_response,
     _diagnostic_ack,
+    _diagnostic_nack,
     _diagnostic_message,
 )
 from simulator.datastore import DatapointStore
@@ -135,6 +138,12 @@ class TestFrameBuilders:
         assert src  == 0x0010
         assert tgt  == 0x0E00
         assert code == DIAG_ACK
+
+    def test_diagnostic_nack_layout(self):
+        frame = _diagnostic_nack(0x0681, 0x0E00, DIAG_NACK_UNKNOWN_TARGET)
+        _, _, pt, plen = parse_header(frame)
+        assert (pt, plen) == (PT_DIAGNOSTIC_NACK, 5)
+        assert frame[DOIP_HEADER_LEN:] == bytes([0x06, 0x81, 0x0E, 0x00, 0x03])
 
     def test_diagnostic_message_carries_uds(self):
         uds = bytes([0x62, 0x01, 0x00, 0xAB, 0xCD])
@@ -255,7 +264,7 @@ class TestDoIPServer:
 
     @pytest.mark.asyncio
     async def test_diagnostic_unknown_target(self, server_and_device):
-        """Request to unknown ECU address returns NACK."""
+        """Unknown ECU address returns a NACK; the connection stays usable."""
         srv, device, port = server_and_device
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
 
@@ -268,9 +277,10 @@ class TestDoIPServer:
         await writer.drain()
 
         pt, payload = await read_doip_frame(reader)
-        assert pt == PT_DIAGNOSTIC_ACK
-        code = struct.unpack("!B", payload[4:5])[0]
-        assert code == DIAG_NACK_UNKNOWN_TARGET
+        assert pt == PT_DIAGNOSTIC_NACK
+        assert struct.unpack("!HHB", payload) == (0x9999, 0x0E00, DIAG_NACK_UNKNOWN_TARGET)
+
+        assert await read_did_256(reader, writer) == bytes([0x62, 0x01, 0x00, 0x00, 0xD7])
 
         writer.close()
         await writer.wait_closed()
@@ -319,6 +329,163 @@ class TestDoIPServer:
 
         writer.close()
         await writer.wait_closed()
+
+
+# ---------------------------------------------------------------------------
+# One connection at a time
+# ---------------------------------------------------------------------------
+
+async def connect(port: int):
+    """Open a connection and do the Routing Activation."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(build_routing_activation_request())
+    pt, _ = await read_doip_frame(reader)
+    assert pt == PT_ROUTING_ACTIVATION_RESP
+    return reader, writer
+
+
+async def read_did_256(reader, writer, target: int = 0x0680) -> bytes:
+    """Read DID 256 and return the UDS response."""
+    writer.write(build_diagnostic_request(0x0E00, target, bytes([0x22, 0x01, 0x00])))
+    pt, _ = await asyncio.wait_for(read_doip_frame(reader), 2)
+    assert pt == PT_DIAGNOSTIC_ACK
+    pt, payload = await asyncio.wait_for(read_doip_frame(reader), 2)
+    assert pt == PT_DIAGNOSTIC_MSG
+    assert struct.unpack("!HH", payload[:4]) == (target, 0x0E00)
+    return payload[4:]
+
+
+async def assert_closed(reader) -> None:
+    """The server has closed the connection (EOF or reset), no data is left."""
+    try:
+        assert await asyncio.wait_for(reader.read(), 2) == b""
+    except ConnectionResetError:
+        pass
+
+
+class BlockingDevice(FakeDevice):
+    """Answers only after ``release`` is set, like a device with a long delay."""
+
+    def __init__(self, tx_id: int, store: DatapointStore) -> None:
+        super().__init__(tx_id, store)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def handle_uds_payload(self, payload: bytes):
+        self.started.set()
+        await self.release.wait()
+        return await super().handle_uds_payload(payload)
+
+
+VALUE_256 = bytes([0x62, 0x01, 0x00, 0x00, 0xD7])
+
+
+class TestSingleConnection:
+
+    @pytest.mark.asyncio
+    async def test_new_connection_replaces_old(self, server_and_device, caplog):
+        _, _, port = server_and_device
+        caplog.set_level(logging.INFO, logger="simulator.doip")
+        r1, w1 = await connect(port)
+        assert await read_did_256(r1, w1) == VALUE_256
+        r2, w2 = await connect(port)
+
+        await assert_closed(r1)
+        # The old session has ended; the new one must not be affected.
+        await asyncio.sleep(0.05)
+        assert await read_did_256(r2, w2) == VALUE_256
+
+        replaced = [r.getMessage() for r in caplog.records if "replaces" in r.getMessage()]
+        assert len(replaced) == 1
+        assert str(w1.get_extra_info("sockname")) in replaced[0]
+        assert str(w2.get_extra_info("sockname")) in replaced[0]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        w1.close()
+        w2.close()
+
+    @pytest.mark.asyncio
+    async def test_replaced_at_tcp_connect(self, server_and_device):
+        """The old connection is closed before any Routing Activation."""
+        _, _, port = server_and_device
+        r1, w1 = await connect(port)
+        _, w2 = await asyncio.open_connection("127.0.0.1", port)
+        await assert_closed(r1)
+        w1.close()
+        w2.close()
+
+    @pytest.mark.asyncio
+    async def test_third_connection_replaces_second(self, server_and_device):
+        """The end of the first session must not clear the active connection."""
+        _, _, port = server_and_device
+        r1, w1 = await connect(port)
+        r2, w2 = await connect(port)
+        await assert_closed(r1)
+        await asyncio.sleep(0.05)
+        r3, w3 = await connect(port)
+        await assert_closed(r2)
+        assert await read_did_256(r3, w3) == VALUE_256
+        for w in (w1, w2, w3):
+            w.close()
+
+    @pytest.mark.asyncio
+    async def test_pending_response_is_dropped(self):
+        slow = BlockingDevice(0x0680, make_store())
+        fast = FakeDevice(0x0684, make_store("256 AA BB\n"))
+        port = await _find_free_port()
+        srv  = DoIPServer({0x0680: slow, 0x0684: fast}, port=port)
+        await srv.start()
+        try:
+            r1, w1 = await connect(port)
+            w1.write(build_diagnostic_request(0x0E00, 0x0680, bytes([0x22, 0x01, 0x00])))
+            assert (await read_doip_frame(r1))[0] == PT_DIAGNOSTIC_ACK
+            await slow.started.wait()
+
+            r2, w2 = await connect(port)
+            slow.release.set()
+            await assert_closed(r1)
+            assert await read_did_256(r2, w2, 0x0684) == bytes([0x62, 0x01, 0x00, 0xAA, 0xBB])
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(r2.read(1), 0.1)
+            w1.close()
+            w2.close()
+        finally:
+            await srv.stop()
+
+    @pytest.mark.asyncio
+    async def test_reconnect_after_close(self, server_and_device):
+        _, _, port = server_and_device
+        for _ in range(2):
+            reader, writer = await connect(port)
+            assert await read_did_256(reader, writer) == VALUE_256
+            writer.close()
+            await writer.wait_closed()
+
+    @pytest.mark.asyncio
+    async def test_two_devices_on_one_connection(self):
+        port = await _find_free_port()
+        srv  = DoIPServer({
+            0x0680: FakeDevice(0x0680, make_store("256 01 02\n")),
+            0x0684: FakeDevice(0x0684, make_store("256 03 04\n")),
+        }, port=port)
+        await srv.start()
+        try:
+            reader, writer = await connect(port)
+            for target, value in ((0x0680, [1, 2]), (0x0684, [3, 4]), (0x0680, [1, 2])):
+                resp = await read_did_256(reader, writer, target)
+                assert resp[3:] == bytes(value)
+            writer.close()
+        finally:
+            await srv.stop()
+
+    @pytest.mark.asyncio
+    async def test_stop_with_open_connection(self):
+        port = await _find_free_port()
+        srv  = DoIPServer({0x0680: FakeDevice(0x0680, make_store())}, port=port)
+        await srv.start()
+        reader, writer = await connect(port)
+        await asyncio.wait_for(srv.stop(), 2)
+        await assert_closed(reader)
+        writer.close()
 
 
 # ---------------------------------------------------------------------------
